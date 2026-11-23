@@ -1,5 +1,6 @@
 import {liquidTextureUrl, materialRGBA, textureOffset, WORLD_RENDER_IMAGES} from './materials.mjs';
 import {pendingColor} from './stains.mjs';
+import {exactMaterialTexture} from './cell-pigment.mjs';
 
 const toARGB = (r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
 const quarter = color => (color >>> 2) & 0x3f3f3f;
@@ -55,6 +56,10 @@ export class MaterialArtwork {
     this.pendingPigments = false;
     this.redrawTimer = null;
     this.images = {};
+    for (let id = 1; id < world.materials.length; id++) {
+      const texture = exactMaterialTexture(world.materials[id]);
+      if (texture) this.setTexture(id, texture);
+    }
   }
 
   load(url, accept) {
@@ -88,12 +93,16 @@ export class MaterialArtwork {
     return this.offsetMaps.get(key);
   }
 
+  setTexture(id, image) {
+    this.textures[id] = {pixels: image.pixels, offsets: this.offsets(image, !!this.world.materials[id].graphics.randomize_colors)};
+  }
+
   preload(id) {
     const url = this.urls[id];
-    if (!url) return Promise.resolve();
+    if (!url || this.textures[id]) return Promise.resolve();
     return this.load(url, image => {
       for (let i = 1; i < this.urls.length; i++) if (this.urls[i] === url) {
-        this.textures[i] = {pixels: image.pixels, offsets: this.offsets(image, !!this.world.materials[i].graphics.randomize_colors)};
+        this.setTexture(i, image);
       }
     });
   }

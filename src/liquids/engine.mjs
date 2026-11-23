@@ -6,7 +6,8 @@ import {resetDeferred, defer, flush as flushDeferred, countDeferred} from './def
 import {resetMutations, queueMaterialCreation, flushMaterialCreations, flushBlobMutations, flushExplosions} from './mutations.mjs';
 import {CellReactionScheduler} from './scheduler.mjs';
 import {stainContact} from './stains.mjs';
-import {formationColor, packedMaterialColor} from './materials.mjs';
+import {packedMaterialColor} from './materials.mjs';
+import {basePigmentSampler} from './cell-pigment.mjs';
 
 export const EMPTY = 0;
 export const WALL = 65535;
@@ -46,8 +47,7 @@ export class LiquidWorld {
       if (material) this.kind[id] = ({liquid: 1, gas: 2, solid: 3, fire: 4})[material.cell_type] ?? 1;
     });
     this.contactReactions = compileContactReactions(this.materials, reactions);
-    const colors = this.materials.map(mat => packedMaterialColor(mat?.graphics?.color, 0xffc0c0c0));
-    this.sampleColor = id => colors[id];
+    this.sampleColor = basePigmentSampler(this.materials, width);
     this.customPigments = this.materials.map(mat => packedMaterialColor(mat?.liquid_stains_custom_color) || null);
     const size = width * height;
     this.cells = new Uint16Array(size);
@@ -71,12 +71,11 @@ export class LiquidWorld {
     this._revision = new Uint32Array(size);
     this.colorOrigin = new Uint32Array(size);
     this.colorMaterial = new Uint32Array(size);
-    this.formationColor = new Uint32Array(size);
     this.stain = new Array(size).fill(null);
     this._cellState = [this.cells, this.vertical, this.horizontal, this._motion, this._attached,
       this._idle, this.age, this.burning, this.fireTemperature, this.gasDirection,
       this.gasHeat, this.gasIdle, this._environmentReactionEligible, this.hp, this._changedAt,
-      this._updated, this._revision, this.colorOrigin, this.colorMaterial, this.formationColor, this.stain];
+      this._updated, this._revision, this.colorOrigin, this.colorMaterial, this.stain];
     // Move the raw bits of each field. Keeping the views the same type in
     // each loop also keeps a dense pool within the browser's frame budget.
     this._wordFields = this._cellState.filter(field => field.BYTES_PER_ELEMENT === 4)
@@ -102,7 +101,6 @@ export class LiquidWorld {
     this._attached.fill(0);
     this.colorOrigin.fill(0);
     this.colorMaterial.fill(0);
-    this.formationColor.fill(0);
     this.stain.fill(null);
     this._idle.fill(0);
     for (const array of [this.age, this.burning, this.fireTemperature, this.gasDirection,
@@ -135,14 +133,12 @@ export class LiquidWorld {
     if (!Number.isInteger(id) || (id !== WALL && (id < 0 || id >= this.materials.length))) throw new RangeError('Unknown material ID.');
     if (id !== WALL || this.cells[index] !== EMPTY) this._markActive(index);
     const previous = this.materials[this.cells[index]], next = this.materials[id];
-    const color = options.formationColor ?? (options.fresh ? 0 : formationColor(previous, next));
     if (!options.fresh && id !== EMPTY && id !== WALL
       && convertCellEnvironment(this, index, previous, next, options)) {
       this.cells[index] = id;
       if (this.kind[id] === 1 || this.kind[id] === 3) {
         this.colorOrigin[index] = index;
         this.colorMaterial[index] = id;
-        this.formationColor[index] = color;
         this.stain[index] = null;
       }
       this.hp[index] = Math.max(0, Math.trunc(Number(this.materials[id].hardness) || 0));
@@ -151,12 +147,11 @@ export class LiquidWorld {
       return true;
     }
     if (this._inStep && !this._committing && !options.immediate) {
-      return queueMaterialCreation(this, index, id, color ? {...options, formationColor: color} : options);
+      return queueMaterialCreation(this, index, id, options);
     }
     this.cells[index] = id;
     this.colorOrigin[index] = index;
     this.colorMaterial[index] = id;
-    this.formationColor[index] = color;
     this.stain[index] = null;
     this.vertical[index] = 0;
     this.horizontal[index] = 0;
@@ -240,7 +235,7 @@ export class LiquidWorld {
         this.tick++;
         this.reactionScheduler.advance(this.effectRandom, this._forceFullUpdate);
         this._forceFullUpdate = false;
-        this.effects = this.effects.filter(effect => this.tick - effect.tick < 12);
+        this.effects = this.effects.filter(effect => effect.type === 'reaction-particles' ? effect.tick >= this.tick : this.tick - effect.tick < 12);
         if (this.processes) {
           for (let index = 0; index < this.cells.length; index++) {
             const id = this.cells[index];
@@ -321,7 +316,7 @@ export class LiquidWorld {
         }
         flushMaterialCreations(this);
         flushBlobMutations(this, (world, command) => convertReactionBlob(world,
-          world._index(command.x, command.y), command.input, command.output, command.radius, command.restricted));
+          world._index(command.x, command.y), command.input, command.output, command.radius, command.restricted, command.cosmeticMaterial));
         flushExplosions(this, applyReactionEffects);
         flushDeferred(this);
       } finally {
@@ -357,21 +352,19 @@ export class LiquidWorld {
       setState(name, value) { if (world[name]) world[name][index] = value; },
       replace(output) {
         if (output === entry.id) return false;
-        const color = formationColor(world.materials[entry.id], world.materials[output]);
         if (output !== EMPTY && convertCellEnvironment(world, index,
           world.materials[entry.id], world.materials[output])) {
           entry.id = output;
           if (world.kind[output] === 1 || world.kind[output] === 3) {
             world.colorOrigin[index] = index;
             world.colorMaterial[index] = output;
-            world.formationColor[index] = color;
             world.stain[index] = null;
           }
           world.hp[index] = Math.max(0, Math.trunc(Number(world.materials[output].hardness) || 0));
           world._changedAt[index] = world.tick;
           world._revision[index] = ++world._nextRevision;
         } else {
-          queueMaterialCreation(world, index, output, color ? {formationColor: color} : undefined);
+          queueMaterialCreation(world, index, output);
         }
         return true;
       },

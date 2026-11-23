@@ -77,7 +77,8 @@ export function populateScene(world, scene, material = 'water', wall = 'rock_sta
     world.fillRect(split + 1, top, w - split - 3, h - top - 2, world.getMaterialId('water'));
     for (let y = Math.floor(h * .5); y < h - 2; y++) {
       for (let x = 2; x < split - 1; x++) world.warmth[y * w + x] = 50;
-      for (let x = split + 1; x < w - 2; x++) world.cold[y * w + x] = 50;
+      // Noita's FREEZING biome modifier sets reaction_freeze_chance to 5.
+      for (let x = split + 1; x < w - 2; x++) world.cold[y * w + x] = 5;
     }
   }
 }

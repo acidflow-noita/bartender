@@ -17,7 +17,8 @@ test('the complete runtime reaction table resolves against the material catalog'
   assert.equal(table.rules.length, reactions.length);
   assert.deepEqual(table.unavailable, []);
   for (const rule of table.rules) {
-    const {ordinal, inputs, outputs, ...source} = rule;
+    const {ordinal, inputs, outputs, cosmeticMaterial, ...source} = rule;
+    assert.equal(cosmeticMaterial, ids.get(source.cosmetic_particle) ?? 0);
     assert.deepEqual(source, reactions[ordinal]);
     for (const id of [...inputs, ...outputs]) {
       assert.ok(id === null || id === 0 || materials[id]);

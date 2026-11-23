@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import sharp from 'sharp';
+import {LiquidWorld} from '../src/liquids/engine.mjs';
 import {createLiquidRenderer, minaReferenceBounds} from '../src/liquids/renderer.mjs';
+import {stainContact} from '../src/liquids/stains.mjs';
 import {getDiggingViewport} from '../src/digging/model.js';
 import {installDom} from './dom.js';
 
@@ -107,4 +110,46 @@ test('a CSS-sized observer report cannot downscale a high-density canvas', t => 
   const renderer = createLiquidRenderer(canvas, world); t.after(()=>renderer.dispose());
   notifyResize([{contentRect:rect,devicePixelContentBoxSize:[{inlineSize:40,blockSize:24}]}]);
   assert.deepEqual([canvas.width,canvas.height],[80,48]);
+});
+
+test('frozen and placed ice use the game texels and retain native foreground colors as water wets them', async t => {
+  const view = installDom(t), canvas = document.createElement('canvas');
+  const materials = JSON.parse(readFileSync(new URL('../src/data/FULL_MATERIALS_FINAL.json', import.meta.url)));
+  const world = new LiquidWorld({width: 32, height: 32, materials: materials.filter(m => ['water','ice_static'].includes(m.id))});
+  const water = world.getMaterialId('water'), ice = world.getMaterialId('ice_static');
+  world.fillRect(0, 0, 32, 32, water);
+  let presented;
+  view.HTMLCanvasElement.prototype.getContext = () => ({
+    createImageData: (w, h) => ({data: new Uint8ClampedArray(w * h * 4)}),
+    putImageData(image) {presented = Buffer.from(image.data);}, drawImage() {},
+  });
+  const requests = [], renderer = createLiquidRenderer(canvas, world, {
+    load: async url => {requests.push(url); return {};},
+  });
+  t.after(() => renderer.dispose());
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    if (x < 16) world._replaceMaterial(y * 32 + x, ice);
+    else world.setCell(x, y, ice);
+  }
+  renderer.draw();
+  const png = new URL('../public/liquids/textures/ice.png', import.meta.url);
+  assert.deepEqual(presented, await sharp(readFileSync(png)).raw().toBuffer());
+  await renderer.preload(ice); await renderer.ready;
+  assert.deepEqual(requests, ['/liquids/mina.png']);
+
+  // One cell of each shade, in the same order as the captured native foreground bytes.
+  const wetColors = createHash('sha256');
+  for (const [x, y] of [[0, 0], [4, 0], [11, 0], [30, 1], [0, 26]]) {
+    const iceIndex = y * world.width + x, waterIndex = iceIndex + 1;
+    world.setCell(x + 1, y, water);
+    for (let contacts = 0; contacts <= 40; contacts++) {
+      if (contacts) {
+        world.random.state = 20; // Pass the native wetting gate and select the neighbor on the left.
+        stainContact(world, waterIndex, world.materials[water]);
+      }
+      renderer.draw();
+      wetColors.update(presented.subarray(iceIndex * 4, iceIndex * 4 + 4));
+    }
+  }
+  assert.equal(wetColors.digest('hex'), '3c79727d607b6904aa677a18a3825dbed750d45fa3c10b062f9100c00c05b0c0');
 });

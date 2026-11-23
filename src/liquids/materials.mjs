@@ -14,14 +14,6 @@ export const WORLD_RENDER_IMAGES = {
   particleGlow: 'data/particles/particle_glow.png',
 };
 
-// The tank shows newly frozen water with the dominant ice.png swatch.
-// Placed ice and other frozen materials keep their authored texels.
-export function formationColor(previous, next) {
-  if (next?.id !== 'ice_static') return 0;
-  const water = previous?.id === 'water' || previous?.id === 'water_static' || previous?.tags?.includes('[water]');
-  return water ? 0x544d91b2 : 0;
-}
-
 export function liquidMaterialRecords(materials) {
   return materials.filter(material => material.type === 'Liquid').map(material =>
     Object.fromEntries(LIQUID_MATERIAL_FIELDS.filter(key => Object.hasOwn(material, key))

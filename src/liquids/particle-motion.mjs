@@ -205,6 +205,14 @@ export function stepParticle(p, time, dt = DT) {
     p.vy = f(p.vy - f(f(p.vy * p.friction) * dt));
   }
   p.life = f(p.life - dt);
+  // Reaction wisps use native movement mode 2 (0x7140e7). Their previous position is the actual last position.
+  if (p.freeFlight) {
+    p.prevX = p.x;
+    p.prevY = p.y;
+    p.x = nx;
+    p.y = ny;
+    return p.life >= 0;
+  }
   const speed = f(Math.sqrt(f(f(p.vx * p.vx) + f(p.vy * p.vy))));
   const dx = f(p.x - nx),
     dy = f(p.y - ny);

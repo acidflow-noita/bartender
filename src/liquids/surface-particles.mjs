@@ -46,32 +46,54 @@ export class SurfaceParticles {
     this.reset(world);
   }
 
-  reset(world) {
+  reset(world, lastTick = world.tick) {
     this.generation = world.random;
     // Rendering owns both streams so hovering and image loads cannot affect physics.
     this.random = new NoitaRandom(((world.seed ?? 1) % 2147483646) + 1);
     this.ranges = new EmissionRandom(world.seed);
     this.items = [];
     this.poolSizes = [0, 0, 0];
-    this.tick = world.tick;
+    this.tick = lastTick;
     this.time = 0;
   }
 
+  emitReaction(world, artwork, {material: id, positions}) {
+    const material = world.materials[id], glow = material.gfx_glow > 0, pool = glow ? 2 : 1;
+    for (let i = 0; i < positions.length; i += 2) {
+      // 0x71ab50 draws vertical velocity first, then calls the cosmetic factory.
+      const vy = this.ranges.range(-20, -10), vx = this.ranges.range(-10, 10);
+      const x = positions[i], y = positions[i + 1], col = Math.trunc(x), row = Math.trunc(y);
+      if (col < 0 || col >= world.width || row < 0 || row >= world.height || this.poolSizes[pool] >= 100000) continue;
+      const color = artwork.color(id, row * world.width + col);
+      this.random.next(); // Particle constructor, before its lifetime and grid-snapping draws.
+      const life = this.random.float(.5, 1.2), onGrid = this.random.integer(0, 100) >= 75;
+      const px = f(x + .5), py = f(y + .5);
+      this.poolSizes[pool]++;
+      this.items.push({x: px, y: py, prevX: px, prevY: py, vx, vy, gx: 0, gy: -5,
+        airflowForce: .25, airflowScale: .25, friction: 0, alpha: f((color >>> 24) / 255), fadeRate: f(-1 / life),
+        age: 0, life, color, pool, cellType: material.cell_type, back: false, freeFlight: true,
+        onGrid, drawLong: false, singleWidth: false, glow, glowColor: packedMaterialColor(material.gfx_glow_color) || color});
+    }
+  }
+
   advance(world, artwork) {
-    if (this.generation !== world.random) this.reset(world);
+    if (this.generation !== world.random) this.reset(world, 0);
     if (this.tick === world.tick) return;
     this.tick = world.tick;
     let live = 0;
     this.poolSizes.fill(0);
     for (const p of this.items) {
       const x = p.x, y = p.y;
-      if (stepParticle(p, this.time) && p.alpha > 0 && travel(world, p, x, y, this.random)) {
+      if (stepParticle(p, this.time) && (p.freeFlight || (p.alpha > 0 && travel(world, p, x, y, this.random)))) {
         this.items[live++] = p;
         this.poolSizes[p.pool]++;
       }
     }
     this.items.length = live;
     this.time = f(this.time + DT);
+    for (const effect of world.effects ?? []) {
+      if (effect.type === 'reaction-particles' && effect.tick === world.tick) this.emitReaction(world, artwork, effect);
+    }
     // 0x724969 collects exposed material cells. 0x724480 emits at y - 1.
     const {width, cells} = world;
     for (let i = width; i < cells.length; i++) {

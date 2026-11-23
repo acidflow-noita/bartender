@@ -19,11 +19,11 @@ function commit(world, apply) {
 
 // GridWorldThreaded::0x0072b170 records coordinates, material and replace.
 // It leaves both the source object and the grid unchanged until commit.
-export function queueMaterialCreation(world, index, material, {replace = true, formationColor = 0} = {}) {
+export function queueMaterialCreation(world, index, material, {replace = true} = {}) {
   if (!Number.isInteger(index) || index < 0 || index >= world.cells.length) return false;
   const queue = world.materialMutations ??= createMaterialMutationQueue();
   queue.creations.push({x: index % world.width, y: Math.floor(index / world.width), material,
-    replace: Boolean(replace), ...(formationColor ? {formationColor} : {})});
+    replace: Boolean(replace)});
   return true;
 }
 
@@ -40,20 +40,18 @@ export function flushMaterialCreations(world) {
       if (index < 0 || world.cells[index] === WALL) continue;
       // Base-world spawn 0x0071b140 checks occupancy at commit time.
       if (!command.replace && world.cells[index] !== EMPTY) continue;
-      const options = {fresh: true, immediate: true};
-      if (command.formationColor) options.formationColor = command.formationColor;
-      world._replaceMaterial(index, command.material, options);
+      world._replaceMaterial(index, command.material, {fresh: true, immediate: true});
       created++;
     }
     return created;
   });
 }
 
-export function queueBlobMutation(world, center, input, output, radius, restricted = true) {
+export function queueBlobMutation(world, center, input, output, radius, restricted = true, cosmeticMaterial = EMPTY) {
   if (!Number.isInteger(center) || center < 0 || center >= world.cells.length) return false;
   const queue = world.materialMutations ??= createMaterialMutationQueue();
   queue.blobs.push({x: center % world.width, y: Math.floor(center / world.width),
-    input, output, radius, restricted: Boolean(restricted)});
+    input, output, radius, restricted: Boolean(restricted), cosmeticMaterial});
   return true;
 }
 

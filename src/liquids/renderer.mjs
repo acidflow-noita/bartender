@@ -91,7 +91,9 @@ export function createLiquidRenderer(canvas, world, images = browserImages) {
   const draw = (cursor = null) => {
     lastCursor = cursor;
     if (generation !== world.random) {
-      glow.reset(); particles.reset(world); generation = world.random;
+      glow.reset();
+      if (particles.generation !== world.random) particles.reset(world, 0);
+      generation = world.random;
     }
     const pixels = image.data;
     const flicker = new LiquidRandom((world.seed ?? 1) + (world.tick ?? 0));
@@ -106,9 +108,9 @@ export function createLiquidRenderer(canvas, world, images = browserImages) {
         continue;
       }
       const origin = world.colorOrigin?.[i] ?? i, colorId = world.colorMaterial?.[i] || id;
-      const stain = world.stain?.[i], formed = world.formationColor?.[i];
+      const stain = world.stain?.[i];
       const burning = !!world.burning?.[i] && world.processes !== false;
-      if (plain[id] && colorId === id && stain == null && !formed && !burning) {
+      if (plain[id] && colorId === id && stain == null && !burning) {
         foregroundPixels[i] = flatPixels[id];
         gasCoverage[i] = flatRGBA[id * 4 + 3];
         const light = flatEmission[id];
@@ -119,7 +121,7 @@ export function createLiquidRenderer(canvas, world, images = browserImages) {
         }
         continue;
       }
-      let color = resolvedColor(stain) ?? (formed || artwork.color(colorId, origin));
+      let color = resolvedColor(stain) ?? artwork.color(colorId, origin);
       const age = world.age?.[i] ?? 0;
       const row = material?.graphics?.fire_colors_index ?? 0;
       const flame = burning && material.cell_type === 'fire';

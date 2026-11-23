@@ -55,7 +55,8 @@ export function compileContactReactions(materials, sourceRules) {
     if (source.has_input_cell3 && inputs[2] === null) {
       throw new TypeError(`Missing third reactant at row ${ordinal}.`);
     }
-    const rule = {...source, ordinal, inputs, outputs};
+    const cosmeticMaterial = materialId(ids, source.cosmetic_particle) ?? EMPTY;
+    const rule = {...source, ordinal, inputs, outputs, cosmeticMaterial};
     rules.push(rule);
     if (source.convert_all) unsupported.push({ordinal, fields: ['convert_all']});
     add(pairs, inputs[0], inputs[1], rule);
@@ -132,39 +133,48 @@ function replaceSource(world, index, output, source) {
 
 // GridWorld::0x0071ab50. Restricted blobs trace through their input and
 // converted output. A foreign material blocks that ray.
-export function convertReactionBlob(world, center, input, output, radius, restricted = true) {
+export function convertReactionBlob(world, center, input, output, radius, restricted = true, cosmeticMaterial = EMPTY) {
   if (center < 0 || center >= world.cells.length || world.cells[center] === WALL) return 0;
   if (world._inStep && !world._committing) {
-    queueBlobMutation(world, center, input, output, radius, restricted);
+    queueBlobMutation(world, center, input, output, radius, restricted, cosmeticMaterial);
     return 0;
   }
+  if (restricted && (input === output || radius < 0 || world.cells[center] !== input || input === EMPTY)) return 0;
   const x = center % world.width, y = Math.floor(center / world.width);
+  const positions = cosmeticMaterial && world.effects ? [] : null;
   let changed = 0;
   if (!restricted) {
     for (let dy = -radius; dy <= radius; dy++) {
       for (let dx = -radius; dx <= radius; dx++) {
-        if (dx * dx + dy * dy < radius * radius) {
-          changed += replace(world, cellIndex(world, x + dx, y + dy), output);
-        }
+        if (dx * dx + dy * dy >= radius * radius) continue;
+        changed += replace(world, cellIndex(world, x + dx, y + dy), output);
+        positions?.push(x + dx, y + dy);
       }
     }
-    return changed;
-  }
-  if (input === output || radius < 0 || world.cells[center] === EMPTY || world.cells[center] !== input) return 0;
-  changed += replace(world, center, output);
-  const rays = Math.trunc(f32(f32(radius * TAU) + .5));
-  const increment = f32(TAU / rays);
-  let angle = f32(0);
-  for (let ray = 0; ray < rays; ray++, angle = f32(angle + increment)) {
-    const dx = f32(Math.cos(angle)), dy = f32(Math.sin(angle));
-    let px = f32(x), py = f32(y);
-    for (let distance = 0; distance < radius; distance++) {
-      px = f32(px + dx); py = f32(py + dy);
-      const next = cellIndex(world, Math.trunc(px), Math.trunc(py));
-      if (next < 0 || world.cells[next] === WALL) break;
-      if (world.cells[next] === input) changed += replace(world, next, output);
-      else if (world.cells[next] !== output) break;
+  } else {
+    // The center converts silently. A wisp is created when a ray converts another input cell.
+    changed += replace(world, center, output);
+    const rays = Math.trunc(f32(f32(radius * TAU) + .5));
+    const increment = f32(TAU / rays);
+    let angle = f32(0);
+    for (let ray = 0; ray < rays; ray++, angle = f32(angle + increment)) {
+      const dx = f32(Math.cos(angle)), dy = f32(Math.sin(angle));
+      let px = f32(x), py = f32(y);
+      for (let distance = 0; distance < radius; distance++) {
+        px = f32(px + dx); py = f32(py + dy);
+        const next = cellIndex(world, Math.trunc(px), Math.trunc(py));
+        if (next < 0 || world.cells[next] === WALL) break;
+        if (world.cells[next] === input) {
+          changed += replace(world, next, output);
+          positions?.push(Math.floor(px) + .5, Math.floor(py) + .5);
+        } else if (world.cells[next] !== output) break;
+      }
     }
+  }
+  if (positions?.length) {
+    // Direct recipe contacts run before world.step(). Both paths present the burst on the same update as its new cells.
+    const tick = world.tick + (world._inStep ? 0 : 1);
+    world.effects.push({type: 'reaction-particles', tick, material: cosmeticMaterial, positions});
   }
   return changed;
 }
@@ -208,11 +218,11 @@ export function applyContactReaction(index, world, first, second, {fast = false,
   if (third >= 0 && rule.outputs[2] !== null) changed += replace(world, third, rule.outputs[2]);
   if (rule.blob_radius2) {
     changed += convertReactionBlob(world, second, rule.inputs[1], rule.outputs[1],
-      rule.blob_radius2, rule.blob_restrict_to_input_material2);
+      rule.blob_radius2, rule.blob_restrict_to_input_material2, rule.cosmeticMaterial);
   } else changed += replace(world, second, rule.outputs[1]);
   if (rule.blob_radius1) {
     changed += convertReactionBlob(world, first, rule.inputs[0], rule.outputs[0],
-      rule.blob_radius1, rule.blob_restrict_to_input_material1);
+      rule.blob_radius1, rule.blob_restrict_to_input_material1, rule.cosmeticMaterial);
   } else {
     let output = rule.outputs[0];
     if (rule.destroy_horizontally_lonely_pixels) {
@@ -254,11 +264,11 @@ function stepBurningContact(index, world, first, source) {
   let changed = 0;
   if (rule.blob_radius2) {
     changed += convertReactionBlob(world, second, rule.inputs[1], rule.outputs[1],
-      rule.blob_radius2, rule.blob_restrict_to_input_material2);
+      rule.blob_radius2, rule.blob_restrict_to_input_material2, rule.cosmeticMaterial);
   } else changed += replace(world, second, rule.outputs[1]);
   if (rule.blob_radius1) {
     changed += convertReactionBlob(world, first, rule.inputs[0], rule.outputs[0],
-      rule.blob_radius1, rule.blob_restrict_to_input_material1);
+      rule.blob_radius1, rule.blob_restrict_to_input_material1, rule.cosmeticMaterial);
   } else if (rule.outputs[0] !== fireId) changed += replaceSource(world, first, rule.outputs[0], source);
   return {ruleIndex: rule.ordinal, changed, effects: []};
 }

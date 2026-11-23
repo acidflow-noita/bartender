@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {loadSources} from '../scripts/data/sources.mjs';
 import {pageDatasets} from '../scripts/data/page-datasets.mjs';
 import {LiquidWorld, WALL} from '../src/liquids/engine.mjs';
@@ -149,6 +150,7 @@ test('ignited oil spreads fire and consumes fuel and exposed wood', () => {
 test('warm and cold regions convert water to steam and ice', () => {
   const world = create();
   populateScene(world, 'phase');
+  assert.deepEqual(new Set(world.cold), new Set([0, 5]));
   world.step(660);
   assert.ok(count(world, 'steam') > 0);
   assert.ok(count(world, 'ice_static') > 0);
@@ -260,15 +262,35 @@ test('detached poison reacts as an object before creation and reinsertion commit
   assert.equal(world.countMaterials().get(gas), 1);
 });
 
-test('cold water forms smooth translucent ice, and thawing or placing terrain resets its formation color', () => {
+test('water samples its new ice pigment at the position where it freezes', () => {
+  const world = create({width: 32, height: 32});
+  const water = world.getMaterialId('water'), ice = world.getMaterialId('ice_static');
+  world.fillRect(0, 0, 32, 32, water);
+  world._swap(3, 97);
+  const colors = Buffer.alloc(32 * 32 * 4);
+  const rng = world.random.state;
+  for (let i = 0; i < world.cells.length; i++) {
+    world._replaceMaterial(i, ice);
+    assert.equal(world.colorOrigin[i], i);
+    assert.equal(world.colorMaterial[i], ice);
+    const argb = world.sampleColor(world.colorMaterial[i], world.colorOrigin[i]);
+    colors.set([argb >>> 16 & 255, argb >>> 8 & 255, argb & 255, argb >>> 24], i * 4);
+  }
+  assert.equal(world.random.state, rng);
+  // RGBA bytes from Noita's foreground buffer at 0x724580 after the freeze setter at 0x70f360.
+  assert.equal(createHash('sha256').update(colors).digest('hex'),
+    '3795ea6b0a6af1dd30e14b0ef53bbba6d5ad6f98f20bc38035ebe9ff4d060f04');
+});
+
+test('the cold region produces translucent ice pigments and thawing restores the water color', () => {
   const world = create();
   populateScene(world, 'phase'); world.step(100);
   const ice = world.getMaterialId('ice_static'), water = world.getMaterialId('water');
-  const formed = world.cells.findIndex(id => id === ice);
-  assert.ok(formed >= 0);
-  world.cells.forEach((id,i) => {if (id === ice) assert.equal(world.formationColor[i], 0x544d91b2);});
+  const pigments = new Set(), formed = world.cells.indexOf(ice);
+  world.cells.forEach((id,i) => {if (id === ice) pigments.add(world.sampleColor(id, world.colorOrigin[i]));});
+  assert.ok(pigments.size > 1);
+  assert.ok([...pigments].every(color => color >>> 24 === 84));
   world._replaceMaterial(formed, water);
-  assert.equal(world.formationColor[formed], 0);
-  world.setCell(formed % world.width, Math.floor(formed / world.width), ice);
-  assert.equal(world.formationColor[formed], 0);
+  assert.equal(world.sampleColor(world.colorMaterial[formed], world.colorOrigin[formed]),
+    parseInt(world.materials[water].graphics.color, 16));
 });

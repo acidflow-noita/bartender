@@ -45,7 +45,7 @@ export function stainContact(world, index, source) {
   const targetId = world.cells[target], material = world.materials[targetId];
   if (!material?.stainable || world.kind[targetId] === 2 || world.kind[targetId] === 4) return;
   if (world.kind[targetId] === 1 && !material.liquid_sand && !(source.liquid_stains_self && targetId === world.cells[index])) return;
-  const original = world.formationColor[target] || world.sampleColor(world.colorMaterial[target], world.colorOrigin[target]);
+  const original = world.sampleColor(world.colorMaterial[target], world.colorOrigin[target]);
   const current = world.stain[target] ?? original;
   const pigment = world.customPigments[world.cells[index]] ?? world.stain[index]
     ?? ((source.liquid_stains & 6) ? world.sampleColor(world.colorMaterial[index], world.colorOrigin[index]) : 0);
