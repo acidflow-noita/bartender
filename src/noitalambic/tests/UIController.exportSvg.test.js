@@ -245,9 +245,9 @@ test("images that failed to load on screen are dropped, and a failing embedder d
 // Highlight, file name, errors
 // ---------------------------------------------------------------------------
 
-test("the copy is taken with the highlight removed, and the highlight comes back afterwards", async () => {
-  const log = [];
-  const graphRenderer = {
+// The highlight is what a click on a node leaves on the graph: dimmed nodes, colored rings.
+function fakeHighlightRenderer(log) {
+  return {
     withoutHighlight(fn) {
       document.querySelector("circle").setAttribute("opacity", "1");
       log.push("reset");
@@ -259,11 +259,44 @@ test("the copy is taken with the highlight removed, and the highlight comes back
       }
     },
   };
-  const { exportSvg } = await setup(`<g><circle opacity="0.15" r="10"></circle></g>`, { uiOptions: { graphRenderer } });
+}
+
+test("the export keeps the highlight as on screen by default", async () => {
+  const log = [];
+  const { exportSvg } = await setup(`<g><circle opacity="0.15" r="10"></circle></g>`, { uiOptions: { graphRenderer: fakeHighlightRenderer(log) } });
+  const { doc } = await exportSvg();
+  assert.deepEqual(log, [], "the live graph is not touched");
+  assert.equal(doc.querySelector("circle").getAttribute("opacity"), "0.15");
+});
+
+test("with 'Keep highlight' off, the copy is taken on the plain look and the highlight comes back afterwards", async () => {
+  const log = [];
+  const { ui, exportSvg } = await setup(`<g><circle opacity="0.15" r="10"></circle></g>`, { uiOptions: { graphRenderer: fakeHighlightRenderer(log) } });
+  ui.setKeepHighlight(false);
   const { doc } = await exportSvg();
   assert.deepEqual(log, ["reset", "restore"]);
   assert.equal(doc.querySelector("circle").getAttribute("opacity"), "1");
   assert.equal(document.querySelector("circle").getAttribute("opacity"), "0.15", "live graph untouched");
+});
+
+test("the highlight choice is remembered, and the menu checkbox follows and drives it", async () => {
+  const { ui, dom } = await setup(`<g></g>`);
+  ui._loadMenu = async () => {};
+  global.localStorage = dom.window.localStorage;
+  ui.setKeepHighlight(false);
+  assert.equal(dom.window.localStorage.getItem("bartender.reactionsGraph.exportKeepHighlight"), "false");
+
+  const { UIController } = await import("../ui/UIController.js");
+  const reopened = new UIController({ selectedReagents: [], selectedProduct: "" }, null, null, null);
+  reopened._loadMenu = async () => {};
+  assert.equal(reopened.keepHighlight, false, "read back on the next visit");
+  const checkbox = reopened.createExportButton().querySelector('[data-export-option="keep-highlight"]');
+  assert.equal(checkbox.checked, false);
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  assert.equal(reopened.keepHighlight, true);
+  assert.equal(dom.window.localStorage.getItem("bartender.reactionsGraph.exportKeepHighlight"), "true");
+  delete global.localStorage;
 });
 
 test("file name: classic selection plus date; advanced mode leaves the global selection out", async () => {

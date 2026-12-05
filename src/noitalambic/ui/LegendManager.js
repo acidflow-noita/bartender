@@ -97,7 +97,7 @@ export class LegendManager {
     return `
       <div class="col-12 lg:col-4">
         <h4 class="fs-6">INTERACTIONS</h4>
-        <p class="small fg-3 mb-2">Left-drag the background to select nodes (Shift adds), then drag one to move them all. Right- or middle-drag to pan, wheel to zoom. Click the background or press Escape to clear the selection.</p>
+        <p class="small fg-3 mb-2">Left-drag the background to select nodes (Shift adds), then drag one to move them all. Right- or middle-drag to pan, wheel to zoom. Click the background or press Escape to clear the selection. Press <kbd>P</kbd> to save the graph as a PNG, <kbd>Shift</kbd>+<kbd>P</kbd> to copy it. Saved reaction sets remember node positions and the view.</p>
         <div data-role="shortcut-editor"></div>
       </div>
     `;

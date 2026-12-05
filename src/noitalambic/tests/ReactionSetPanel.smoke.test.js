@@ -515,3 +515,104 @@ test("excluded reactions are listed in the panel and can be restored one by one 
   assert.equal(getLastResult().totalCount, all);
   assert.equal(document.querySelector(".rsp-excluded"), null, "nothing excluded, no section");
 });
+
+test("the loaded configuration stays selected, and Save updates it in place", async () => {
+  const { workspace, panel } = await setupDom();
+  panel.mount(document.getElementById("panel"));
+  const click = (action) => document.querySelector(`[data-action="${action}"]`).dispatchEvent(new window.Event("click", { bubbles: true }));
+  const select = () => document.querySelector('[data-role="saved-configs"]');
+
+  assert.equal(document.querySelector('[data-action="update-config"]').disabled, true, "nothing to update yet");
+
+  workspace.manager.updateSet(workspace.manager.sets[0].id, { name: "Fav", reagents: ["water"] });
+  click("save-config"); // saved as "test config", which becomes the active one
+  window.prompt = () => "other";
+  workspace.manager.updateSet(workspace.manager.sets[0].id, { name: "Fav" });
+  click("save-config");
+  assert.deepEqual(workspace.listSavedConfigs().map((c) => c.name).sort(), ["other", "test config"]);
+
+  // Load the first one: after the rebuild it is still the selected entry, and Save is available.
+  select().value = "test config";
+  click("load-config");
+  assert.equal(select().value, "test config");
+  assert.equal(document.querySelector('[data-action="update-config"]').disabled, false);
+
+  // Edit, then Save: no prompt, no new configuration, the same one is updated.
+  window.prompt = () => { throw new Error("Save must not ask for a name"); };
+  workspace.manager.updateSet(workspace.manager.sets[0].id, { reagents: ["fire"] });
+  click("update-config");
+  assert.equal(workspace.listSavedConfigs().length, 2);
+  workspace.reset(true);
+  select().value = "test config";
+  click("load-config");
+  assert.deepEqual(workspace.manager.sets[0].reagents, ["fire"]);
+});
+
+test("Save as… starts from the active name and asks before replacing an existing one", async () => {
+  const { workspace, panel } = await setupDom();
+  panel.mount(document.getElementById("panel"));
+  const click = (action) => document.querySelector(`[data-action="${action}"]`).dispatchEvent(new window.Event("click", { bubbles: true }));
+
+  click("save-config");
+  let proposed;
+  window.prompt = (message, initial) => ((proposed = initial), "test config");
+  let asked = 0;
+  window.confirm = () => (asked++, false);
+  workspace.manager.updateSet(workspace.manager.sets[0].id, { reagents: ["oil"] });
+  click("save-config");
+  assert.equal(proposed, "test config", "the active name is proposed");
+  assert.equal(asked, 1, "same name: asks before replacing");
+  assert.deepEqual(workspace.loadNamedConfig("test config") && workspace.manager.sets[0].reagents, [], "declined: untouched");
+  window.confirm = () => true;
+});
+
+test("deleting the active configuration clears it", async () => {
+  const { panel } = await setupDom();
+  panel.mount(document.getElementById("panel"));
+  const click = (action) => document.querySelector(`[data-action="${action}"]`).dispatchEvent(new window.Event("click", { bubbles: true }));
+  click("save-config");
+  assert.equal(document.querySelector('[data-action="update-config"]').disabled, false);
+  click("delete-config");
+  assert.equal(document.querySelector('[data-action="update-config"]').disabled, true);
+});
+
+test("+ Set adds a disabled set: nothing is drawn until it is specified and switched on, and it can be switched off again", async () => {
+  const { workspace, panel, getLastResult } = await setupDom();
+  panel.mount(document.getElementById("panel"));
+  workspace.reset(false);
+  panel._rebuild();
+  const click = (selector) => document.querySelector(selector).dispatchEvent(new window.Event("click", { bubbles: true }));
+  const card = () => document.querySelector(".rsp-set-card");
+  const checkbox = () => card().querySelector('[data-role="enabled"]');
+  const hint = () => card().querySelector('[data-role="disabled-hint"]');
+
+  click('[data-action="add-set"]');
+  const [set] = workspace.manager.sets;
+  assert.equal(set.enabled, false, "added disabled");
+  assert.equal(checkbox().checked, false);
+  assert.equal(hint().hidden, false, "the card says it is disabled");
+  assert.equal(getLastResult().totalCount, 0, "no reaction shown for a set that has no effect yet");
+
+  // Specifying the reaction alone changes nothing: the set stays off until it is enabled.
+  workspace.manager.updateSet(set.id, { reagents: ["fire"] });
+  panel._recompute();
+  assert.equal(getLastResult().totalCount, 0);
+
+  checkbox().checked = true;
+  checkbox().dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(getLastResult().totalCount, 3, "enabled: it takes effect");
+  assert.equal(hint().hidden, true);
+
+  checkbox().checked = false;
+  checkbox().dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(getLastResult().totalCount, 0, "and it can be switched off again");
+  assert.equal(hint().hidden, false);
+});
+
+test("sets that already exist, and duplicates, keep their enabled state", async () => {
+  const { workspace, panel } = await setupDom();
+  panel.mount(document.getElementById("panel"));
+  assert.equal(workspace.manager.sets[0].enabled, true, "the starting set is enabled");
+  const copy = workspace.duplicateSet(workspace.manager.sets[0].id);
+  assert.equal(copy.enabled, true);
+});

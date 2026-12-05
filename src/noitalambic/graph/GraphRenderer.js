@@ -21,6 +21,7 @@ import { NodePinning } from "./NodePinning.js";
 import { NodeContextMenu } from "./NodeContextMenu.js";
 import { NodeShapes } from "./NodeShapes.js";
 import { ConnectionHighlighter } from "./ConnectionHighlighter.js";
+import { captureLayout, sanitizeLayout, resolveLayout } from "./layoutSnapshot.js";
 
 export class GraphRenderer {
   static DOUBLE_CLICK_DELAY = 300;
@@ -46,7 +47,11 @@ export class GraphRenderer {
     this.highlighter = new ConnectionHighlighter(this);
     this._pendingClick = null; // single-click action waiting to see if a double-click follows
     // Tag tooltips mention the menu shortcut: refresh them when it is rebound.
-    this._unsubscribeShortcuts = this.shortcutManager.subscribe(() => this._nodeSelection?.filter((d) => d.type === "tag").each((d, i, els) => this.shapes.updateTag(d, d3.select(els[i]))));
+    this._unsubscribeShortcuts = this.shortcutManager.subscribe(() =>
+      this._nodeSelection
+        ?.filter((d) => d.type === "tag")
+        .each((d, i, els) => this.shapes.updateTag(d, d3.select(els[i]))),
+    );
     this.currentCleanup = null;
 
     // Persistent rendering state, kept alive across render() calls. Previously every render()
@@ -63,34 +68,92 @@ export class GraphRenderer {
     this._nodeSelection = null;
     this._nodesById = new Map(); // id -> live simulation datum, carries x/y/vx/vy across renders
     this._resizeHandler = null;
+    // Saved layout waiting for the next render() to be applied (see setPendingLayout).
+    this._pendingLayout = null;
   }
 
   // -------------------------------------------------------------------
   // Public settings API (the page's Layout section): delegates to the controllers
   // -------------------------------------------------------------------
 
-  get forcePresetId() { return this.layout.presetId; }
-  get settleSeconds() { return this.layout.settleSeconds; }
-  get paused() { return this.layout.paused; }
-  get snapGridId() { return this.grid.kind; }
-  get snapEnabled() { return this.grid.enabled; }
-  get snapScale() { return this.grid.scale; }
+  get forcePresetId() {
+    return this.layout.presetId;
+  }
+  get settleSeconds() {
+    return this.layout.settleSeconds;
+  }
+  get paused() {
+    return this.layout.paused;
+  }
+  get snapGridId() {
+    return this.grid.kind;
+  }
+  get snapEnabled() {
+    return this.grid.enabled;
+  }
+  get snapScale() {
+    return this.grid.scale;
+  }
 
-  setForcePreset(id) { this.layout.setPreset(id); }
-  setSettleSeconds(seconds) { this.layout.setSettleSeconds(seconds); }
-  setPaused(paused) { this.layout.setPaused(paused); }
-  setSnapGrid(id) { this.grid.setKind(id); }
-  setSnapEnabled(enabled) { this.grid.setEnabled(enabled); }
-  setSnapScale(scale) { this.grid.setScale(scale); }
-  setSelection(ids) { this.selection.set(ids); }
-  selectedNodes() { return this.selection.nodes(); }
+  setForcePreset(id) {
+    this.layout.setPreset(id);
+  }
+  setSettleSeconds(seconds) {
+    this.layout.setSettleSeconds(seconds);
+  }
+  setPaused(paused) {
+    this.layout.setPaused(paused);
+  }
+  setSnapGrid(id) {
+    this.grid.setKind(id);
+  }
+  setSnapEnabled(enabled) {
+    this.grid.setEnabled(enabled);
+  }
+  setSnapScale(scale) {
+    this.grid.setScale(scale);
+  }
+  setSelection(ids) {
+    this.selection.set(ids);
+  }
+  selectedNodes() {
+    return this.selection.nodes();
+  }
   // Runs fn() with the graph in its plain, un-highlighted look (exports), then restores it.
-  withoutHighlight(fn) { return this.highlighter.without(fn); }
+  withoutHighlight(fn) {
+    return this.highlighter.without(fn);
+  }
+
+  // Snapshot of how the graph looks right now (node positions, pins, zoom/pan, highlight and
+  // selection), or null when no graph is shown. Saved with a recipe, see graph/layoutSnapshot.js.
+  captureLayout() {
+    const nodes = this._simulation?.nodes() ?? [];
+    if (!this._svg || nodes.length === 0) return null;
+    return captureLayout({
+      nodes,
+      transform: this._zoomTransform ?? d3.zoomIdentity,
+      size: { width: Number(this._svg.attr("width")) || 1, height: Number(this._svg.attr("height")) || 1 },
+      highlightId: this.highlighter.current?.node.id ?? null,
+      selectedIds: this.selection.ids,
+      expandedIds: this.state.visibleTagMaterials,
+    });
+  }
+
+  // Makes the NEXT render() lay the graph out as in `layout` (a snapshot from captureLayout, or
+  // anything read from a file: it is validated) instead of running the force layout. Used once:
+  // when the graph that follows is the one the snapshot was taken from, e.g. after loading a recipe.
+  setPendingLayout(layout) {
+    this._pendingLayout = sanitizeLayout(layout);
+    // Which tags are expanded decides which nodes the next render draws, so it is set now. A
+    // layout from before this was saved says nothing: the current state is kept.
+    if (this._pendingLayout?.expanded) this.state.visibleTagMaterials = new Set(this._pendingLayout.expanded);
+  }
 
   render(filteredReactions) {
     const container = document.getElementById("graphContainer");
 
     if (filteredReactions.length === 0 || filteredReactions.length >= CONFIG.graph.constraints.maxReactions) {
+      this._pendingLayout = null; // there is no graph for it to apply to
       this._teardown(container);
       container.innerHTML =
         filteredReactions.length === 0
@@ -146,15 +209,63 @@ export class GraphRenderer {
       }
     });
     const newCount = visibleNodes.filter((node) => !this._nodesById.has(node.id)).length;
+    const restore = this._applyPendingLayout(visibleNodes, width, height);
     this._placeNewNodesNearNeighbors(visibleNodes, visibleLinks);
     this._nodesById = new Map(visibleNodes.map((node) => [node.id, node]));
 
     const isMounted = this._svg && container.contains(this._svg.node());
     if (!isMounted) {
-      this._fullSetup(container, width, height, visibleNodes, visibleLinks, linkArray);
+      this._fullSetup(container, width, height, visibleNodes, visibleLinks, linkArray, restore);
     } else {
-      this._incrementalUpdate(visibleNodes, visibleLinks, linkArray, width, height, newCount);
+      this._incrementalUpdate(visibleNodes, visibleLinks, linkArray, width, height, newCount, restore);
     }
+  }
+
+  // Puts the nodes about to be drawn where the pending saved layout had them (pinned ones stay
+  // pinned). Returns what is left to do once the SVG is up, or null when there is nothing to
+  // restore. `complete` says every node had a saved position: then the layout is final, and the
+  // simulation must not run (it would only move nodes away from where they were saved). Nodes
+  // the snapshot doesn't know (data changed since) are placed near their neighbors and settled
+  // by the usual layout pass.
+  _applyPendingLayout(visibleNodes, width, height) {
+    const layout = this._pendingLayout;
+    this._pendingLayout = null;
+    if (!layout) return null;
+
+    const { positions, transform } = resolveLayout(layout, { width, height });
+    let placed = 0;
+    visibleNodes.forEach((node) => {
+      const saved = positions.get(node.id);
+      if (!saved) return;
+      placed += 1;
+      node.x = saved.x;
+      node.y = saved.y;
+      node.vx = 0;
+      node.vy = 0;
+      node.pinned = saved.pinned;
+      node.fx = saved.pinned ? saved.x : null;
+      node.fy = saved.pinned ? saved.y : null;
+    });
+    if (placed === 0) return null; // a snapshot of some other graph
+    return {
+      complete: placed === visibleNodes.length,
+      transform,
+      highlight: layout.highlight ?? null,
+      selected: layout.selected ?? [],
+    };
+  }
+
+  // The view-side half of a restore, once nodes exist on screen: zoom/pan, highlight, selection.
+  _finishRestore(restore, visibleNodes, linkArray) {
+    if (!restore) return;
+    if (restore.transform && this._svg && this._zoom) {
+      const { x, y, k } = restore.transform;
+      this._svg.call(this._zoom.transform, d3.zoomIdentity.translate(x, y).scale(k));
+    }
+    const highlighted = restore.highlight && visibleNodes.find((node) => node.id === restore.highlight);
+    if (highlighted) this.highlighter.highlight(highlighted, this._nodeSelection, linkArray);
+    else if (this.highlighter.current) this.highlighter.reset(this._nodeSelection); // the old recipe's
+    this.selection.set(restore.selected);
   }
 
   // A new node starts next to an already placed neighbor (a tag's materials around the tag, a
@@ -219,7 +330,7 @@ export class GraphRenderer {
   // touch this._nodesById - render() already set it to the correct value for this call right
   // before invoking this method; clearing it here would defeat position carry-over on the very
   // first incremental update right after a fresh setup.
-  _fullSetup(container, width, height, visibleNodes, visibleLinks, linkArray) {
+  _fullSetup(container, width, height, visibleNodes, visibleLinks, linkArray, restore = null) {
     if (this._resizeHandler) {
       window.removeEventListener("resize", this._resizeHandler);
       this._resizeHandler = null;
@@ -242,6 +353,7 @@ export class GraphRenderer {
     this._g = g;
 
     this._simulation = this.layout.create(visibleNodes, visibleLinks, width, height);
+    if (restore?.complete) this._simulation.alpha(0).stop(); // saved positions are final: alpha 0, so a later drag doesn't start from a full reheat
     this._linkGroupSelection = this._joinLinks(g, visibleLinks);
     this._nodeSelection = this._joinNodes(g, visibleNodes, linkArray);
 
@@ -259,14 +371,15 @@ export class GraphRenderer {
     this._simulation.on("end.snap", () => this.grid.snapToGrid());
     this.grid.configureForce();
     this.grid.draw();
-    if (this.grid.current()) this.layout.relayout(1);
+    if (this.grid.current() && !restore?.complete) this.layout.relayout(1);
     // Force layout math (d3-force's timer) schedules its first tick asynchronously, so without
     // this, freshly joined elements would sit with no position at all for a brief moment. Paint
     // the current state immediately instead of waiting for that first async tick.
     this._onTick();
+    this._finishRestore(restore, visibleNodes, linkArray);
 
     this._resizeHandler = () => this._handleResize(container, this._svg, this._simulation);
-    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(this._resizeHandler) : null;
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(this._resizeHandler) : null;
     resizeObserver?.observe(container);
     window.addEventListener("resize", this._resizeHandler);
 
@@ -283,7 +396,7 @@ export class GraphRenderer {
   // screen (keyed by id), so unaffected nodes/links are left completely untouched, and only the
   // difference is created or removed. A gentle reheat lets the simulation settle the change in
   // without a full, disruptive re-layout.
-  _incrementalUpdate(visibleNodes, visibleLinks, linkArray, width, height, newCount = 0) {
+  _incrementalUpdate(visibleNodes, visibleLinks, linkArray, width, height, newCount = 0, restore = null) {
     // The SVG's own size no longer gets recomputed for free on every render now that it isn't
     // rebuilt from scratch each time (previously any render implicitly refreshed it); the
     // container can resize for reasons other than a window resize event (e.g. the side panel
@@ -302,9 +415,12 @@ export class GraphRenderer {
     // A snap animation in flight would fight the new layout; layout.relayout() settles everything and,
     // with a grid, snaps it back.
     if (this.grid.current()) this.grid.stopAnimation();
-    // Mostly new nodes (e.g. a saved config loaded): a gentle reheat can't untangle that, so
-    // lay it out from scratch, untangle phase included.
-    if (newCount > visibleNodes.length / 2) {
+    if (restore?.complete) {
+      // Every node is where a saved layout put it: nothing left to settle.
+      this._simulation.alpha(0).stop();
+    } else if (newCount > visibleNodes.length / 2) {
+      // Mostly new nodes: a gentle reheat can't untangle that, so
+      // lay it out from scratch, untangle phase included.
       this.layout.applyPreset(this._simulation, width, height);
       this.layout.relayout(1);
     } else {
@@ -316,6 +432,7 @@ export class GraphRenderer {
     // waiting for the simulation's next async tick, which is what made persisting links in
     // particular look like they were lagging a step behind their nodes.
     this._onTick();
+    this._finishRestore(restore, visibleNodes, linkArray);
   }
 
   _onTick() {
@@ -368,8 +485,11 @@ export class GraphRenderer {
 
     const zoom = d3
       .zoom()
-      .extent(() => [[0, 0], [Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)]])
-      .filter(event => allowGraphGesture(event, container))
+      .extent(() => [
+        [0, 0],
+        [Math.max(1, container.clientWidth), Math.max(1, container.clientHeight)],
+      ])
+      .filter((event) => allowGraphGesture(event, container))
       .scaleExtent([0.1, 4])
       .on("zoom", (event) => {
         g.attr("transform", event.transform);
@@ -454,7 +574,7 @@ export class GraphRenderer {
             .attr("stroke-width", (d) =>
               d.type === "tag-association" ? CONFIG.graph.sizes.strokeWidth - 1 : CONFIG.graph.sizes.strokeWidth,
             )
-            .attr("stroke-dasharray", (d) => (d.type === "input" ? "5,5" : null))
+            .attr("stroke-dasharray", "5,5")
             .attr("marker-end", (d) => {
               if (d.type === "input") return "url(#arrow-input)";
               if (d.type === "output") return "url(#arrow-output)";
@@ -491,12 +611,16 @@ export class GraphRenderer {
     const width = Number(this._svg.attr("width")) || 1;
     const height = Number(this._svg.attr("height")) || 1;
     const labelRoom = CONFIG.graph.layout.labelOffsetMaterial + 12; // label under the node
-    const x0 = d3.min(nodes, (n) => n.x - n.radius), x1 = d3.max(nodes, (n) => n.x + n.radius);
-    const y0 = d3.min(nodes, (n) => n.y - n.radius), y1 = d3.max(nodes, (n) => n.y + n.radius + labelRoom);
+    const x0 = d3.min(nodes, (n) => n.x - n.radius),
+      x1 = d3.max(nodes, (n) => n.x + n.radius);
+    const y0 = d3.min(nodes, (n) => n.y - n.radius),
+      y1 = d3.max(nodes, (n) => n.y + n.radius + labelRoom);
     const [minScale, maxScale] = this._zoom.scaleExtent();
     const fit = Math.min((width - 2 * padding) / Math.max(1, x1 - x0), (height - 2 * padding) / Math.max(1, y1 - y0));
     const k = Math.max(minScale, Math.min(1, maxScale, fit));
-    const transform = d3.zoomIdentity.translate(width / 2 - k * (x0 + x1) / 2, height / 2 - k * (y0 + y1) / 2).scale(k);
+    const transform = d3.zoomIdentity
+      .translate(width / 2 - (k * (x0 + x1)) / 2, height / 2 - (k * (y0 + y1)) / 2)
+      .scale(k);
     const target = duration > 0 ? this._svg.transition().duration(duration) : this._svg;
     target.call(this._zoom.transform, transform);
   }
@@ -553,7 +677,12 @@ export class GraphRenderer {
         if (!this.layout.noSettling() && !event.active) simulation.alphaTarget(0);
         // Where they land: with a grid, each on the closest free cell (no two nodes on one cell).
         const moving = new Set(group.map(({ node }) => node));
-        const occupied = grid ? occupiedCells(grid, simulation.nodes().filter((n) => !moving.has(n))) : null;
+        const occupied = grid
+          ? occupiedCells(
+              grid,
+              simulation.nodes().filter((n) => !moving.has(n)),
+            )
+          : null;
         group.forEach(({ node }) => {
           if (grid && (node.pinned || this.layout.noSettling())) {
             const cell = nearestFreeCell(grid, node.fx ?? node.x, node.fy ?? node.y, occupied);
@@ -592,9 +721,7 @@ export class GraphRenderer {
           entered
             .filter((d) => d.type === "material")
             .each((d, i, els) => this.shapes.createMaterial(d, d3.select(els[i]), linkArray));
-          entered
-            .filter((d) => d.type === "tag")
-            .each((d, i, els) => this.shapes.createTag(d, d3.select(els[i])));
+          entered.filter((d) => d.type === "tag").each((d, i, els) => this.shapes.createTag(d, d3.select(els[i])));
           entered
             .filter((d) => d.type === "reaction")
             .each((d, i, els) => this.shapes.createReaction(d, d3.select(els[i])));
@@ -605,9 +732,7 @@ export class GraphRenderer {
           update
             .filter((d) => d.type === "material")
             .each((d, i, els) => this.shapes.updateMaterialHighlight(d, d3.select(els[i]), linkArray));
-          update
-            .filter((d) => d.type === "tag")
-            .each((d, i, els) => this.shapes.updateTag(d, d3.select(els[i])));
+          update.filter((d) => d.type === "tag").each((d, i, els) => this.shapes.updateTag(d, d3.select(els[i])));
           update
             .filter((d) => d.type === "reaction")
             .each((d, i, els) => this.shapes.updateReactionOriginRing(d, d3.select(els[i])));
@@ -687,7 +812,9 @@ export class GraphRenderer {
   }
 
   _openMaterialWiki(node) {
-    const wikiUrl = node.material?.wikipage ? `${CONFIG.urls.wikiBase}${encodeURIComponent(node.material.wikipage)}` : "";
+    const wikiUrl = node.material?.wikipage
+      ? `${CONFIG.urls.wikiBase}${encodeURIComponent(node.material.wikipage)}`
+      : "";
     if (wikiUrl) {
       window.open(wikiUrl, "_blank");
     } else {
@@ -714,13 +841,16 @@ export class GraphRenderer {
   _handleResize(container, svg, simulation) {
     const width = container.clientWidth;
     const height = Math.max(1, container.clientHeight);
-    const changed = Number(svg.attr('width')) !== width || Number(svg.attr('height')) !== height;
+    const changed = Number(svg.attr("width")) !== width || Number(svg.attr("height")) !== height;
     svg.attr("width", width).attr("height", height).attr("viewBox", `0 0 ${width} ${height}`);
     if (changed) this.grid.draw();
     if (changed && simulation) {
-      simulation.force('center').x(width / 2).y(height / 2);
-      simulation.force('x')?.x(width / 2);
-      simulation.force('y')?.y(height / 2);
+      simulation
+        .force("center")
+        .x(width / 2)
+        .y(height / 2);
+      simulation.force("x")?.x(width / 2);
+      simulation.force("y")?.y(height / 2);
       this.layout.reheat(0.1);
     }
   }

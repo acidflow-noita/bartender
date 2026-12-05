@@ -18,6 +18,7 @@ import {GraphRenderer} from '../noitalambic/graph/GraphRenderer.js';
 import {FORCE_PRESET_IDS, SETTLE_SECONDS, getForcePreset} from '../noitalambic/graph/forcePresets.js';
 import {SNAP_GRID_IDS, SNAP_SCALE, snapGridLabel} from '../noitalambic/graph/gridSnap.js';
 import {UIController} from '../noitalambic/ui/UIController.js';
+import {bindExportShortcuts} from '../noitalambic/ui/ExportShortcuts.js';
 import {ChoicesInitializer} from '../noitalambic/ui/ChoicesInitializer.js';
 import {ReactionSetPanel} from '../noitalambic/ui/ReactionSetPanel.js';
 import {LegendManager} from '../noitalambic/ui/LegendManager.js';
@@ -158,6 +159,7 @@ async function mountMode({datasets, settings, container, mode, switchMode}) {
   const share = createShareButton(view.url, Controls);
   const reset = createResetButton(Controls, () => {view.reset(); share.clear();});
   const unused = ui.createUnusedMaterialsToggle(Controls), download = ui.createExportButton();
+  const unbindShortcuts = bindExportShortcuts(ui); // P: PNG capture, Shift+P: copy it
   modeControl.addEventListener('change', () => switchMode(modeControl.value, view.switchUrl(modeControl.value)));
   settings.replaceChildren(html`<section class="card"><div class="card-body">
       ${modeControl}
@@ -181,7 +183,7 @@ async function mountMode({datasets, settings, container, mode, switchMode}) {
       view.restore();
     },
     dispose() {
-      share.dispose(); renderer.currentCleanup?.(); renderer.dispose(); view.dispose();
+      unbindShortcuts(); share.dispose(); renderer.currentCleanup?.(); renderer.dispose(); view.dispose();
       settings.replaceChildren(); container.replaceChildren();
       document.getElementById('reactionsCount').textContent = 'Reactions';
       document.getElementById('graph-legend')?.remove();
@@ -232,6 +234,8 @@ function createAdvancedMode({bus, repo, state, filter, builder}) {
   const shortcuts = getSharedShortcutManager();
   const renderer = new GraphRenderer(repo, state, builder, shortcuts, (id, role) => quickAddMaterialToNewSet(id, role));
   const ui = new UIController(state, filter, renderer, repo, workspace);
+  // Saved recipes remember how the graph looks (positions, zoom, highlight): ask the renderer.
+  workspace.layoutProvider = () => renderer.captureLayout();
   const url = () => {
     const url = new URL(reactionUrl(location.href, globalOptions(state)));
     url.searchParams.set('mode', 'advanced');

@@ -11,6 +11,10 @@ import { UIHelper } from "./UIHelper.js";
 import { downloadBlob } from "./download.js";
 import { buildStandaloneSvg } from "../graph/SvgExporter.js";
 import { EXPORT_FORMATS, rasterizeSvg } from "../graph/rasterizeSvg.js";
+import { EXPORT_SHORTCUT_LABELS } from "./ExportShortcuts.js";
+
+// Whether exports keep the highlight (the dimmed/colored look a click on a node gives the graph).
+const KEEP_HIGHLIGHT_KEY = "bartender.reactionsGraph.exportKeepHighlight";
 
 export class UIController {
   // reactionSetWorkspace/reactionSetPanel are optional: they are only set when the multi-set
@@ -22,6 +26,26 @@ export class UIController {
     this.dataRepo = dataRepo;
     this.reactionSetWorkspace = reactionSetWorkspace;
     this.reactionSetPanel = reactionSetPanel;
+    // On by default: an export shows what is on screen, and a highlighted node is how a graph
+    // points something out. Remembered between visits.
+    this.keepHighlight = this._readKeepHighlight();
+  }
+
+  _readKeepHighlight() {
+    try {
+      return globalThis.localStorage?.getItem(KEEP_HIGHLIGHT_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  }
+
+  setKeepHighlight(keep) {
+    this.keepHighlight = !!keep;
+    try {
+      globalThis.localStorage?.setItem(KEEP_HIGHLIGHT_KEY, String(this.keepHighlight));
+    } catch {
+      // Only loses the preference.
+    }
   }
 
   createUnusedMaterialsToggle(Inputs) {
@@ -51,11 +75,17 @@ export class UIController {
     const toggle = html`<button type="button" class="btn-outline theme-secondary export-format-toggle" data-bs-toggle="menu"
       aria-expanded="false" aria-label="Other export formats" title="Other export formats">${icon("chevron-down")}</button>`;
     // Each other format: export it, or copy it (the clipboard icon at the end of its row).
+    // PNG is the quick capture: its shortcuts (see ui/ExportShortcuts.js) are shown on its row.
+    const hint = (format, keys) => (format === "png" ? html`<kbd class="ms-auto" title="Keyboard shortcut">${keys}</kbd>` : "");
     const items = ["png", "jpeg"].map((format) => html`<div class="export-menu-row">
-      <button type="button" class="menu-item" data-export-format=${format}>${icon("download")} Export ${EXPORT_FORMATS[format].label}</button>
-      <button type="button" class="menu-item export-copy" data-copy-format=${format} aria-label=${copyLabel(format)} title=${copyLabel(format)}>${icon("clipboard")}</button>
+      <button type="button" class="menu-item" data-export-format=${format}>${icon("download")} Export ${EXPORT_FORMATS[format].label}${hint(format, EXPORT_SHORTCUT_LABELS.download)}</button>
+      <button type="button" class="menu-item export-copy" data-copy-format=${format} aria-label=${copyLabel(format)} title=${format === "png" ? `${copyLabel(format)} (${EXPORT_SHORTCUT_LABELS.copy})` : copyLabel(format)}>${icon("clipboard")}</button>
     </div>`);
-    this.exportButton = html`<span class="action-control"><div class="btn-group" role="group" aria-label="Export graph">${main}${copy}${toggle}<div class="menu">${items}</div></div></span>`;
+    const keepHighlight = html`<label class="menu-item export-option" title="Exports show the highlight left by a click on a node (the rest dimmed). Untick to export the plain graph.">
+      <input type="checkbox" data-export-option="keep-highlight"> Keep highlight</label>`;
+    keepHighlight.querySelector("input").checked = this.keepHighlight;
+    keepHighlight.querySelector("input").addEventListener("change", (event) => this.setKeepHighlight(event.target.checked));
+    this.exportButton = html`<span class="action-control"><div class="btn-group" role="group" aria-label="Export graph">${main}${copy}${toggle}<div class="menu">${items}${keepHighlight}</div></div></span>`;
 
     this.exportButton.querySelectorAll("[data-export-format]").forEach((el) =>
       el.addEventListener("click", () => this.exportGraph(el.dataset.exportFormat)));
@@ -143,17 +173,20 @@ export class UIController {
     return document.querySelector("#graphContainer svg");
   }
 
-  // The whole graph as a standalone picture: no zoom/pan crop, no highlight, page background
-  // included and material images embedded, so it renders offline anywhere. Raster formats are
-  // rendered from that same standalone SVG. -> {blob, svgText, externalImages}
+  // The whole graph as a standalone picture: no zoom/pan crop, page background included and
+  // material images embedded, so it renders offline anywhere. The highlight is kept as on screen
+  // unless turned off (keepHighlight). Raster formats are rendered from that same standalone SVG.
+  // -> {blob, svgText, externalImages}
   async _renderGraph(format) {
     const target = EXPORT_FORMATS[format];
     const svgElement = this._graphSvg();
     const embedImage = await this._loadImageEmbedder().catch(() => null);
     const background = UIHelper.backgroundColorOf(svgElement);
-    // The clone (and its computed colors) is taken synchronously inside withoutHighlight; only
-    // the image embedding that follows is asynchronous, and it works on the clone alone.
-    const svg = await this._withoutHighlight(() => buildStandaloneSvg(svgElement, { background, embedImage: embedImage ?? undefined }));
+    // The clone (and its computed colors) is taken synchronously; only the image embedding that
+    // follows is asynchronous, and it works on the clone alone. Without the highlight, that
+    // synchronous part runs on the plain look, which is then put back.
+    const build = () => buildStandaloneSvg(svgElement, { background, embedImage: embedImage ?? undefined });
+    const svg = await (this.keepHighlight ? build() : this._withoutHighlight(build));
     const blob = format === "svg"
       ? new Blob([svg.text], { type: "image/svg+xml;charset=utf-8" })
       : await this._rasterize(svg.text, { width: svg.width, height: svg.height, mime: target.mime, quality: target.quality, background });
@@ -245,6 +278,9 @@ export class UIController {
   // intersection / difference of the active reaction sets is recomputed.
   updateUIFromResolvedSets(result) {
     this.updateUnusedMaterialsToggle();
+    // A recipe that was just loaded brings the layout it was saved with: the render below uses it.
+    const layout = this.reactionSetWorkspace?.takePendingLayout?.();
+    if (layout) this.graphRenderer.setPendingLayout(layout);
     const reactionsCountContainer = document.getElementById("reactionsCount");
     if (reactionsCountContainer) {
       const count = document.createElement('code');

@@ -69,7 +69,12 @@ export class ReactionSetPanel {
 
     this.container = null;
     this._choicesInstances = new Map(); // setId -> { reagentChoices, productChoices }
+    this._focusNewSetId = null; // a set just added by "+ Set": its picker opens on the next build
     this._lastResult = null;
+    // Name of the saved configuration being worked on: the last one loaded or saved. The panel is
+    // rebuilt after every change, so it is remembered here to stay selected in the list, and it is
+    // what "Save" updates.
+    this._activeConfig = null;
     // When the host page already controls the panel's visibility (e.g. a collapsible sidebar),
     // pass hideable: false to drop the panel's own hide/show tab.
     this.hideable = hideable;
@@ -213,7 +218,8 @@ export class ReactionSetPanel {
             ${iconButton("delete-config", "trash3", "Delete the selected configuration", { extraClass: "rsp-danger" })}
           </div>
           <div class="rsp-configs-toolbar">
-            ${labeledButton("save-config", "floppy", "Save as…", "Save the current sets and groups under a name")}
+            ${labeledButton("update-config", "floppy", "Save", "Save the current sets, groups and layout over the selected configuration")}
+            ${labeledButton("save-config", "copy", "Save as…", "Save the current sets and groups under a new name")}
             <label class="rsp-labeled-btn rsp-file-label" title="Import a configuration from a JSON file">
               ${iconMarkup("upload")}<span>Import</span>
               <input type="file" accept="application/json" data-role="import-file" hidden />
@@ -384,6 +390,9 @@ export class ReactionSetPanel {
             ${iconButton("delete", "trash3", "Delete this set", { extraClass: "rsp-danger" })}
           </div>
         </div>
+        <div class="rsp-set-hint" data-role="disabled-hint" role="status" ${set.enabled === false ? "" : "hidden"}>
+          This set is disabled and has no effect. Choose its reagents or product, then tick the box to enable it.
+        </div>
         ${bodyHtml}
       </div>
     `;
@@ -421,9 +430,22 @@ export class ReactionSetPanel {
       this._rebuild();
     });
 
-    this.container.querySelector('[data-action="save-config"]').addEventListener("click", () => {
-      const name = window.prompt("Name this configuration:");
+    this.container.querySelector('[data-action="update-config"]').addEventListener("click", () => {
+      const name = this._activeConfig;
       if (name && this.workspace.saveNamedConfig(name)) {
+        this._refreshSavedConfigsSelect();
+        UIHelper.showNotification(`Updated configuration "${name}"`);
+      }
+    });
+
+    this.container.querySelector('[data-action="save-config"]').addEventListener("click", () => {
+      const name = window.prompt("Name this configuration:", this._activeConfig ?? "")?.trim();
+      if (!name) return;
+      // A typo must not silently create a second configuration, nor overwrite another one.
+      const exists = this.workspace.listSavedConfigs().some((c) => c.name === name);
+      if (exists && !window.confirm(`A configuration named "${name}" already exists. Replace it?`)) return;
+      if (this.workspace.saveNamedConfig(name)) {
+        this._activeConfig = name;
         this._refreshSavedConfigsSelect();
         UIHelper.showNotification(`Saved configuration "${name}"`);
       }
@@ -435,6 +457,7 @@ export class ReactionSetPanel {
       const select = this.container.querySelector('[data-role="saved-configs"]');
       const name = select.value;
       if (name && this.workspace.loadNamedConfig(name)) {
+        this._activeConfig = name;
         this._rebuild();
         UIHelper.showNotification(`Loaded configuration "${name}"`);
       }
@@ -445,6 +468,7 @@ export class ReactionSetPanel {
       const name = select.value;
       if (name && window.confirm(`Delete the saved configuration "${name}"?`)) {
         this.workspace.deleteNamedConfig(name);
+        if (this._activeConfig === name) this._activeConfig = null;
         this._refreshSavedConfigsSelect();
       }
     });
@@ -484,6 +508,7 @@ export class ReactionSetPanel {
     this.container.querySelector('[data-action="reset-all"]').addEventListener("click", () => {
       if (!window.confirm("Remove every set, group and excluded reaction and start over?")) return;
       this.workspace.reset(true);
+      this._activeConfig = null;
       this._rebuild();
     });
   }
@@ -500,6 +525,16 @@ export class ReactionSetPanel {
     select.innerHTML = configs.length
       ? configs.map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}${escapeHtml(date(c.savedAt))}</option>`).join("")
       : `<option value="">No saved configurations</option>`;
+    // The configuration being worked on stays selected, whatever rebuilt the panel.
+    if (this._activeConfig && !configs.some((c) => c.name === this._activeConfig)) this._activeConfig = null;
+    if (this._activeConfig) select.value = this._activeConfig;
+    const update = this.container.querySelector('[data-action="update-config"]');
+    if (update) {
+      update.disabled = !this._activeConfig;
+      update.title = this._activeConfig
+        ? `Save the current sets, groups and layout over "${this._activeConfig}"`
+        : "Load or save a configuration first: Save updates it in place";
+    }
     // Nothing to load or delete without a saved configuration.
     this.container.querySelectorAll('[data-action="load-config"], [data-action="delete-config"]').forEach((button) => {
       button.disabled = configs.length === 0;
@@ -507,7 +542,7 @@ export class ReactionSetPanel {
   }
 
   _downloadConfig() {
-    const data = this.workspace.serialize();
+    const data = this.workspace.serialize({ includeLayout: true });
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     downloadBlob(blob, `noitalambic-reaction-sets-${Date.now()}.json`);
     UIHelper.showNotification("Configuration downloaded");
@@ -613,7 +648,10 @@ export class ReactionSetPanel {
     // things around.
     if (isRoot) {
       headerEl.querySelector('[data-action="add-set"]').addEventListener("click", () => {
-        this.workspace.createSet(group.id, {});
+        // Added disabled: with nothing chosen yet it would match every reaction. It is specified
+        // first, then enabled with the checkbox of its card (and can be switched off again).
+        const set = this.workspace.createSet(group.id, { enabled: false });
+        this._focusNewSetId = set.id; // its reagent picker is the first thing to fill in
         this._rebuild();
       });
       headerEl.querySelector('[data-action="add-group"]').addEventListener("click", () => {
@@ -703,6 +741,13 @@ export class ReactionSetPanel {
     );
 
     this._choicesInstances.set(set.id, { reagentChoices, productChoices });
+
+    // A set just added opens straight on its reagent list, and is scrolled into view.
+    if (this._focusNewSetId === set.id) {
+      this._focusNewSetId = null;
+      cardEl.scrollIntoView?.({ block: "nearest" });
+      reagentChoices?.showDropdown?.();
+    }
 
     reagentEl.addEventListener("change", () => {
       const values = reagentChoices.getValue(true);
@@ -1009,6 +1054,8 @@ export class ReactionSetPanel {
     this.workspace.manager.sets.forEach((set) => {
       const el = this.container.querySelector(`.rsp-set-card[data-set-id="${set.id}"] [data-role="count"]`);
       if (el) el.textContent = `${result.perSetCounts[set.id] || 0} reactions`;
+      const hint = this.container.querySelector(`.rsp-set-card[data-set-id="${set.id}"] [data-role="disabled-hint"]`);
+      if (hint) hint.hidden = set.enabled !== false;
     });
 
     this.workspace.tree.nodes.forEach((node) => {
@@ -1359,6 +1406,17 @@ export class ReactionSetPanel {
         border-radius: var(--radius-3);
         padding: 4px 6px;
       }
+
+      .rsp-set-hint {
+        margin: 2px 8px 6px;
+        padding: 4px 8px;
+        font-size: 11px;
+        color: var(--fg-2, var(--fg-3));
+        border-left: 3px solid var(--set-color);
+        background: color-mix(in srgb, var(--set-color) 12%, transparent);
+        border-radius: 3px;
+      }
+      .rsp-set-hint[hidden] { display: none; }
 
       .rsp-set-count {
         font-size: 11px;

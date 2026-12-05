@@ -10,6 +10,7 @@ import { CONFIG } from "../config/config.js";
 import { ReactionSetManager, InMemoryStorage, createReactionSet } from "./ReactionSetManager.js";
 import { ReactionGroupTree, GROUP_MODES } from "./ReactionGroupTree.js";
 import { reactionKey, reactionSnapshot } from "./reactionKey.js";
+import { sanitizeLayout } from "../graph/layoutSnapshot.js";
 
 export class ReactionSetWorkspace {
   constructor(eventBus, storage = null) {
@@ -20,6 +21,18 @@ export class ReactionSetWorkspace {
     // Reactions taken out of the final result, whatever the sets and groups say: the shown
     // reactions are eval(root) \ excluded (see ReactionGroupResolver.resolve). key -> snapshot.
     this.excluded = new Map();
+    // How the graph of this workspace looks (node positions, zoom, highlight; see
+    // graph/layoutSnapshot.js). The workspace only carries it: layoutProvider() reads it from the
+    // renderer when saving, and a loaded one waits in pendingLayout until the renderer takes it.
+    this.layoutProvider = null;
+    this.pendingLayout = null;
+  }
+
+  // Hands over (once) the layout that came with the last loaded recipe, or null.
+  takePendingLayout() {
+    const layout = this.pendingLayout;
+    this.pendingLayout = null;
+    return layout;
   }
 
   // -------------------------------------------------------------------
@@ -87,6 +100,7 @@ export class ReactionSetWorkspace {
     this.manager.sets = [];
     this.tree.reset();
     this.excluded.clear();
+    this.pendingLayout = null;
     if (withDefaultSet) this.createSet(this.tree.rootId, { name: "Set 1" });
     this.eventBus.emit("reactionSetsChanged", this);
   }
@@ -115,13 +129,18 @@ export class ReactionSetWorkspace {
   // Serialization (sets + tree travel together)
   // -------------------------------------------------------------------
 
-  serialize() {
-    return {
+  // includeLayout: also store how the graph looks now (recipes saved or downloaded). Left out of
+  // share links, which must stay short: whoever opens one gets a fresh layout.
+  serialize({ includeLayout = false } = {}) {
+    const data = {
       version: 2,
       sets: this.manager.sets.map((s) => JSON.parse(JSON.stringify(s))),
       tree: this.tree.serialize(),
       excluded: [...this.excluded.values()].map((snapshot) => ({ ...snapshot })),
     };
+    const layout = includeLayout ? this.layoutProvider?.() : null;
+    if (layout) data.layout = layout;
+    return data;
   }
 
   loadFromObject(data) {
@@ -135,6 +154,7 @@ export class ReactionSetWorkspace {
       const ok = this.tree.loadFromObject(data.tree);
       if (!ok) return false;
       this.excluded = excluded;
+      this.pendingLayout = sanitizeLayout(data.layout);
       this.eventBus.emit("reactionSetsChanged", this);
       return true;
     }
@@ -149,6 +169,7 @@ export class ReactionSetWorkspace {
       }
       this.manager.sets.forEach((s) => this.tree.addLeaf(s.id, this.tree.rootId));
       this.excluded = excluded;
+      this.pendingLayout = sanitizeLayout(data.layout);
       this.eventBus.emit("reactionSetsChanged", this);
       return true;
     }
@@ -196,7 +217,7 @@ export class ReactionSetWorkspace {
     if (!name || !name.trim()) return false;
 
     const all = this._readSavedIndex();
-    all[name.trim()] = { savedAt: new Date().toISOString(), data: this.serialize() };
+    all[name.trim()] = { savedAt: new Date().toISOString(), data: this.serialize({ includeLayout: true }) };
     this._writeSavedIndex(all);
 
     this.eventBus.emit("reactionSetConfigsChanged", this.listSavedConfigs());
