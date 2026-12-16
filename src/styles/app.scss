@@ -2,6 +2,12 @@
 @use "bootstrap/scss/layout/breakpoints";
 @use "materials.css";
 
+@property --patron-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
 @font-face {
   font-family: "NoitaPixel";
   src: url("https://noita-bartender-images.acidflow.stream/typeface/NoitaPixel2.woff2") format("woff2");
@@ -35,6 +41,21 @@
   .site-footer .footer-item { display: inline-flex; align-items: center; justify-content: center; min-block-size: 1.25rem; line-height: 1.25; }
   .site-footer .brand-link img { inline-size: auto; block-size: 1.25rem; }
   .site-footer .bi { display: inline-flex; align-items: center; }
+  .site-footer .btn-patron {
+    --patron-tint: var(--emerald-600);
+    --patron-shade: color-mix(in oklch, var(--patron-tint) 40%, var(--bg-1));
+    --patron-highlight: color-mix(in oklch, var(--patron-tint) 65%, var(--bg-1));
+    border: 1.5px solid transparent;
+    color: var(--fg-1);
+    background: conic-gradient(from var(--patron-angle), var(--patron-shade), var(--patron-highlight), var(--bg-3), var(--patron-highlight), var(--patron-shade));
+  }
+  .site-footer .btn-patron:is(:hover, :focus-visible) {
+    box-shadow: 0 0 .5rem color-mix(in oklch, var(--patron-tint) 25%, transparent);
+  }
+  @keyframes patron-rotate { to { --patron-angle: 360deg; } }
+  @media (prefers-reduced-motion: no-preference) {
+    .site-footer .btn-patron { animation: patron-rotate 6s linear infinite; }
+  }
   .feature-card { --card-border-color: var(--border-color); }
   .home-page .card { --card-spacer-x: var(--spacer-4); --card-spacer-y: var(--spacer-4); --card-body-gap: var(--spacer-3); }
   .home-page .feature-card { --card-spacer-y: var(--spacer-3); --card-body-gap: var(--spacer-2); }

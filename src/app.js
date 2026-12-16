@@ -5,6 +5,7 @@ import {html} from 'htl';
 import {routes} from './routes.js';
 import {recipePathId} from './components/reactionUrl.js';
 import {createNavigation} from './ui/navigation.js';
+import patronLabels from './ui/patron-labels.json' with {type: 'json'};
 
 const path = recipePathId(location.pathname) ? '/reactions' : location.pathname.replace(/\.html$/, '').replace(/\/$/, '') || '/';
 const route = routes.find(route => route.path === path);
@@ -13,6 +14,15 @@ main.classList.remove('py-3', 'py-5', 'pb-3', 'pb-5');
 main.classList.add(route?.compact ? 'pb-3' : 'pb-5');
 const header = document.getElementById('site-header');
 if (!header.firstElementChild) header.append(createNavigation(path));
+const patronLabel = document.querySelector('[data-patron-label]');
+for (const language of navigator.languages) {
+  const code = language.toLowerCase().split(/[-_]/)[0];
+  const key = code === 'pt' ? 'br' : code;
+  if (!Object.hasOwn(patronLabels, key)) continue;
+  patronLabel.textContent = patronLabels[key];
+  patronLabel.lang = key === 'br' ? 'pt-BR' : code;
+  break;
+}
 const pages = {
   home: () => import('./pages/home.js'),
   reactions: () => import('./pages/reactions.js'),
